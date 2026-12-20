@@ -1,0 +1,6 @@
+{
+  "name": "ELECTRO LAB",
+  "description": "Interactive electrical circuit simulator with real Modified Nodal Analysis, animated current flow, live oscilloscope, and project persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
