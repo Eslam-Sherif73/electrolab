@@ -18,3 +18,4 @@ View your app in AI Studio: https://ai.studio/apps/f0d9e087-88e6-40f8-9376-98f3f
 2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
 3. Run the app:
    `npm run dev`
+"# electrolab" 
