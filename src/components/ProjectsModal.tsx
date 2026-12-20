@@ -13,6 +13,7 @@ import type { SavedProject } from '../engine/types';
 
 interface ProjectsModalProps {
   open: boolean;
+  currentProjectId: string;
   currentName: string;
   savedProjects: SavedProject[];
   onClose: () => void;
@@ -26,6 +27,7 @@ interface ProjectsModalProps {
 
 export const ProjectsModal: React.FC<ProjectsModalProps> = ({
   open,
+  currentProjectId,
   currentName,
   savedProjects,
   onClose,
@@ -80,7 +82,7 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
       >
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#1c2b47]">
           <h2 id="projects-modal-title" className="text-sm font-semibold text-slate-100">
-            Projects & Examples
+            Projects & Saved Circuits · المشاريع المحفوظة
           </h2>
           <button
             type="button"
@@ -96,12 +98,13 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
           {/* Save & File Actions */}
           <div className="space-y-3">
             <label htmlFor="project-name-input" className="block text-xs font-medium text-slate-300">
-              Current Project Name
+              Current Project Name · اسم المشروع الحالي
             </label>
             <div className="flex flex-wrap gap-2">
               <input
                 id="project-name-input"
                 type="text"
+                dir="auto"
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
                 placeholder="My Circuit"
@@ -135,10 +138,10 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
                   onNewProject();
                   onClose();
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#1c2b47] bg-[#0f1729] text-xs text-slate-200 hover:border-cyan-400/40"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-emerald-500/15 border border-emerald-400/45 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 transition-colors"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
-                New Blank
+                New Project
               </button>
               <button
                 type="button"
@@ -170,7 +173,7 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
           {/* Saved LocalStorage Projects */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-semibold text-slate-300">
-              Saved Projects ({savedProjects.length})
+              Saved Projects · المشاريع المحفوظة ({savedProjects.length})
             </h3>
             {savedProjects.length === 0 ? (
               <div className="rounded-md border border-[#1c2b47] bg-[#080d18] px-4 py-4 text-xs text-slate-400">
@@ -178,43 +181,55 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-[#1c2b47] rounded-md border border-[#1c2b47] bg-[#080d18]">
-                {savedProjects.map((proj) => (
-                  <div
-                    key={proj.id}
-                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-[#0f1729]/70 transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-100 truncate">
-                        {proj.name}
+                {savedProjects.map((proj) => {
+                  const isActive = proj.id === currentProjectId;
+                  return (
+                    <div
+                      key={proj.id}
+                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors ${
+                        isActive ? 'bg-cyan-500/10' : 'hover:bg-[#0f1729]/70'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-slate-100 truncate" dir="auto">
+                            {proj.name}
+                          </span>
+                          {isActive && (
+                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/35 text-[9.5px] font-medium text-cyan-200 shrink-0">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+                          {proj.circuit.components.length} parts · {proj.circuit.wires.length} wires ·{' '}
+                          {new Date(proj.updatedAt).toLocaleString()}
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono text-slate-500">
-                        {proj.circuit.components.length} parts · {proj.circuit.wires.length} wires ·{' '}
-                        {new Date(proj.updatedAt).toLocaleDateString()}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onLoadProject(proj);
+                            onClose();
+                          }}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded bg-cyan-500/15 border border-cyan-400/40 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          Open
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteProject(proj.id)}
+                          aria-label={`Delete project ${proj.name}`}
+                          className="p-1.5 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onLoadProject(proj);
-                          onClose();
-                        }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded bg-cyan-500/15 border border-cyan-400/40 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25"
-                      >
-                        <FolderOpen className="w-3 h-3" />
-                        Open
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteProject(proj.id)}
-                        aria-label={`Delete project ${proj.name}`}
-                        className="p-1.5 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/10"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

@@ -20,6 +20,146 @@ const ALLOWED_THINKING_LEVELS = new Set(['minimal', 'low', 'medium', 'high']);
 
 const ALLOWED_MODES = new Set(['tutor', 'designer', 'analyzer', 'troubleshooter']);
 
+const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const MAX_IMAGE_BYTES = 7 * 1024 * 1024; // 7 MB decoded max
+
+function matchesImageMagicBytes(buf: Buffer, mimeType: string): boolean {
+  if (buf.length < 12) return false;
+  if (mimeType === 'image/png') {
+    return (
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+const IMAGE_IMPORT_SCHEMA = {
+  type: 'object',
+  properties: {
+    foundCircuit: {
+      type: 'boolean',
+      description: 'true if the image contains an electrical/electronic circuit schematic or diagram; false otherwise.',
+    },
+    title: {
+      type: 'string',
+      description: 'Short descriptive circuit title (e.g. "LED Current Limiter", "Voltage Divider").',
+    },
+    summary: {
+      type: 'string',
+      description: 'Concise summary of the reconstructed circuit in the requested language (or Arabic/English matching labels).',
+    },
+    warnings: {
+      type: 'array',
+      description: 'Any assumptions made (e.g. unreadable component values, replaced/unsupported parts, missing ground inferred).',
+      items: { type: 'string' },
+    },
+    circuitBlueprint: {
+      type: 'object',
+      description: 'Complete reconstructed schematic using ONLY valid simulated ELECTRO LAB component types and terminal IDs.',
+      properties: {
+        replaceWorkspace: { type: 'boolean' },
+        simMode: { type: 'string', enum: ['dc', 'transient'] },
+        components: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              ref: { type: 'string', description: 'Short unique local reference like "bat1", "sw1", "r1", "led1", "gnd1".' },
+              type: { type: 'string', description: 'Exact simulated ELECTRO LAB component type.' },
+              label: { type: 'string', description: 'Designator visible in the image (e.g. "BAT1", "R1", "LED1").' },
+              x: { type: 'number', description: 'Canvas world X coordinate (multiple of 20, roughly -280 to 280).' },
+              y: { type: 'number', description: 'Canvas world Y coordinate (multiple of 20, roughly -180 to 180).' },
+              rotation: { type: 'number', description: '0, 90, 180, or 270 degrees.' },
+              props: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    key: { type: 'string' },
+                    value: { type: 'string' },
+                  },
+                  required: ['key', 'value'],
+                },
+              },
+            },
+            required: ['ref', 'type', 'x', 'y'],
+          },
+        },
+        wires: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              fromRef: { type: 'string' },
+              fromTerminal: { type: 'string' },
+              toRef: { type: 'string' },
+              toTerminal: { type: 'string' },
+            },
+            required: ['fromRef', 'fromTerminal', 'toRef', 'toTerminal'],
+          },
+        },
+      },
+      required: ['replaceWorkspace', 'simMode', 'components', 'wires'],
+    },
+  },
+  required: ['foundCircuit', 'title', 'summary', 'warnings'],
+};
+
+function buildImageImportSystemInstruction(): string {
+  return [
+    'You are a senior electrical engineer specializing in reading circuit schematics (exported CAD/simulator PNGs, textbook diagrams, or hand-drawn circuits) and converting them into exact, runnable ELECTRO LAB schematics.',
+    '',
+    'INSTRUCTIONS:',
+    '- First inspect whether the image actually contains an electrical/electronic circuit. If NOT, set foundCircuit=false and explain politely in summary.',
+    '- Read every visible component symbol, designator label (BAT1, V1, SW1, R1, C1, LED1, D1, Q1, GND1, etc.), orientation, value (e.g. 9 V, 330 Ω, 10 kΩ, 100 µF, Vf 2.0 V, ON/OFF), and every wire connection.',
+    '- Note for standard unit conversion:',
+    '  * Resistor values: convert kΩ -> Ω * 1000 (e.g. 10kΩ => "10000"), MΩ -> Ω * 1000000.',
+    '  * Capacitor values: capacitance prop is in µF (e.g. 1000 µF => "1000", 100 nF => "0.1").',
+    '  * Inductor values: inductance prop is in mH.',
+    '  * Switch shown closed/ON => closed: "true"; open/OFF => closed: "false".',
+    '  * LED color matching the visual glow/color ("red" | "green" | "blue" | "yellow" | "cyan").',
+    '- If a value is blurry or missing, pick a sensible engineering default and add a clear note in warnings[].',
+    '- NEVER use planned/unsupported types (circuit_breaker, scr, instrumentation_amp, counter_4bit, lcd_16x2, servo_motor). If the diagram contains one, omit it or use the closest simulated equivalent and note it clearly in warnings[].',
+    '- Preserve the relative visual layout from the image on a clean 20px grid (centered around x=0, y=0, spaced >= 140px apart so nothing overlaps):',
+    '  * battery/dc_source/ac_source at rotation=0 has pos at TOP and neg at BOTTOM.',
+    '  * ground at rotation=0 has gnd at TOP (place below source negative rail).',
+    '  * resistor/switch/fuse/inductor/capacitor/diode/led at rotation=0 are horizontal (a/anode LEFT, b/cathode RIGHT); at rotation=90 they are vertical (a/anode TOP, b/cathode BOTTOM).',
+    '- Always include a ground connected to the negative/return rail if a power loop exists; if the image omitted an explicit ground, add one and mention it in warnings[].',
+    '- Set simMode="transient" for RC/RL/AC/pulse_source/clock_gen/timer_555/d_flipflop circuits; otherwise "dc".',
+    '- EXACT TERMINAL IDs (ONLY use these exact IDs in wires):',
+    '  battery(pos,neg) | dc_source(pos,neg) | ac_source(pos,neg) | current_source(pos,neg) | pulse_source(pos,neg) | ground(gnd) | vcc_rail(vcc)',
+    '  resistor(a,b) | potentiometer(a,b,w) | capacitor(a,b) | electrolytic_cap(a,b) | inductor(a,b) | transformer(p1,p2,s1,s2) | photoresistor(a,b)',
+    '  switch(a,b) | push_button(a,b) | spdt_switch(com,a,b) | relay(c1,c2,s1,s2) | fuse(a,b)',
+    '  diode(a,k) | zener_diode(a,k) | schottky_diode(a,k) | led(a,k) | npn(b,c,e) | pnp(b,e,c) | mosfet(g,d,s)',
+    '  opamp(inv,noninv,out) | comparator(noninv,inv,out) | regulator_7805(in,gnd,out) | timer_555(vcc,gnd,out)',
+    '  logic_gate(inA,inB,out) | d_flipflop(d,clk,q,qn) | seven_seg(a,b,c,d,gnd) | logic_probe(in) | clock_gen(out) | arduino(5v,gnd,d13,d2,d3)',
+    '  lamp(a,b) | dc_motor(a,b) | buzzer(a,b) | multimeter(pos,neg) | oscilloscope_probe(in) | logic_analyzer(ch0,ch1,ch2,ch3) | wattmeter(a,b)',
+    '- COMMON PROPERTY KEYS:',
+    '  battery/dc_source/vcc_rail: voltage (V) | ac_source: amplitude (V), frequency (Hz) | current_source: currentMa (mA) | pulse_source: amplitude (V), frequency (Hz), duty (%)',
+    '  resistor: resistance (Ω) | capacitor/electrolytic_cap: capacitance (µF) | inductor: inductance (mH) | potentiometer: resistance (Ω), position (%)',
+    '  switch/push_button: closed ("true"/"false") | spdt_switch: position ("a"/"b") | fuse: ratedCurrentMa (mA) | led: color ("red"|"green"|"blue"|"yellow"|"cyan"), forwardVoltage (V), maxCurrent (mA)',
+    '  lamp/dc_motor/buzzer: resistance (Ω) | multimeter: mode ("V"|"A"|"R"|"W") | logic_gate: gateType ("AND"|"OR"|"NOT"|"NAND"|"NOR"|"XOR") | clock_gen: frequency (Hz)',
+    '- Write summary and warnings in clear Arabic when notes are Arabic (or bilingual/concise English otherwise).',
+    '- Double-check that every wire connects two valid component refs and closes every loop shown in the diagram.',
+  ].join('\n');
+}
+
 const ALLOWED_COMPONENT_TYPES = new Set([
   // 1. Sources (7)
   'battery', 'dc_source', 'ac_source', 'current_source', 'pulse_source', 'ground', 'vcc_rail',
@@ -590,6 +730,226 @@ function mapGeminiError(err: unknown): { status: number; code: string; message: 
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
+  // Dedicated higher-limit parser solely for circuit schematic image uploads
+  app.post('/api/ai/import-image', express.json({ limit: '10mb' }), async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'local';
+    const rl = checkRateLimit(clientIp);
+    res.setHeader('X-RateLimit-Remaining', String(rl.remaining));
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      res.status(429).json({
+        error: {
+          code: 'RATE_LIMITED',
+          message: `Rate limit reached (${RATE_MAX_REQUESTS}/min). Please wait ${rl.retryAfterSec}s.`,
+          messageAr: `تم بلوغ الحد الأقصى للطلبات (${RATE_MAX_REQUESTS}/دقيقة). يرجى الانتظار ${rl.retryAfterSec} ثانية.`,
+        },
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: {
+          code: 'MISSING_API_KEY',
+          message: 'GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets.',
+          messageAr: 'مفتاح GEMINI_API_KEY غير مُعد على الخادم. أضفه في إعدادات الأسرار (Settings > Secrets).',
+        },
+      });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const mimeType = String(body.mimeType ?? '').trim().toLowerCase();
+    const rawData = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+    const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 600) : '';
+    const replaceWorkspace = body.replaceWorkspace !== false;
+    const model = ALLOWED_MODELS.has(String(body.model)) ? String(body.model) : 'gemini-helium';
+
+    if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+      res.status(400).json({
+        error: {
+          code: 'INVALID_MIME',
+          message: 'Unsupported image format. Please upload a PNG, JPEG, or WebP schematic image.',
+          messageAr: 'صيغة الصورة غير مدعومة. يرجى رفع صورة بصيغة PNG أو JPEG أو WebP.',
+        },
+      });
+      return;
+    }
+
+    // Strip optional data-URL prefix if sent
+    const base64Clean = rawData.replace(/^data:image\/[a-z0-9+.-]+;base64,/i, '');
+    if (!base64Clean || !/^[A-Za-z0-9+/=]+$/.test(base64Clean.replace(/\s+/g, ''))) {
+      res.status(400).json({
+        error: {
+          code: 'INVALID_IMAGE',
+          message: 'Invalid image payload. Please select a valid PNG image.',
+          messageAr: 'بيانات الصورة غير صالحة. يرجى اختيار صورة PNG صحيحة.',
+        },
+      });
+      return;
+    }
+
+    const normalizedB64 = base64Clean.replace(/\s+/g, '');
+    const buf = Buffer.from(normalizedB64, 'base64');
+    if (buf.length === 0 || buf.length > MAX_IMAGE_BYTES) {
+      res.status(413).json({
+        error: {
+          code: 'IMAGE_TOO_LARGE',
+          message: 'Image exceeds the 7 MB limit. Try a smaller or cropped schematic PNG.',
+          messageAr: 'حجم الصورة يتجاوز الحد الأقصى (7 ميجابايت). جرّب صورة أصغر أو مقصوصة.',
+        },
+      });
+      return;
+    }
+
+    if (!matchesImageMagicBytes(buf, mimeType)) {
+      res.status(400).json({
+        error: {
+          code: 'INVALID_IMAGE_HEADER',
+          message: 'The uploaded file content does not match its declared image format.',
+          messageAr: 'محتوى الملف لا يطابق صيغة الصورة المختارة. يرجى رفع ملف صورة صحيح.',
+        },
+      });
+      return;
+    }
+
+    const userPrompt = [
+      'Analyze this circuit schematic image and extract EVERY component (type, designator label, value/properties, rotation, clean 20px grid x/y layout) and EVERY wire connection into circuitBlueprint.',
+      notes ? `User notes / hints: ${notes}` : 'No extra notes provided.',
+      `Set replaceWorkspace to ${replaceWorkspace ? 'true' : 'false'}.`,
+    ].join('\n');
+
+    let interaction: { output_text?: string } | null = null;
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        interaction = (await ai.interactions.create({
+          model,
+          input: [
+            {
+              type: 'image',
+              mime_type: mimeType,
+              data: normalizedB64,
+            },
+            {
+              type: 'text',
+              text: userPrompt,
+            },
+          ] as never,
+          system_instruction: buildImageImportSystemInstruction(),
+          generation_config: {
+            thinking_level: model === 'gemini-3.5-flash-lite' ? 'minimal' : 'medium',
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: IMAGE_IMPORT_SCHEMA as never,
+          },
+          store: false,
+        })) as { output_text?: string };
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+        if (attempt === 0 && isRetryableError(err)) {
+          await new Promise((r) => setTimeout(r, 800));
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (lastError || !interaction) {
+      const mapped = mapGeminiError(lastError);
+      res.status(mapped.status).json({ error: mapped });
+      return;
+    }
+
+    const rawText = (interaction.output_text ?? '').trim();
+    if (!rawText) {
+      res.status(502).json({
+        error: {
+          code: 'EMPTY_RESPONSE',
+          message: 'Could not read the circuit image. Please try a clearer image.',
+          messageAr: 'لم يتمكن المحلل من قراءة الصورة. جرّب صورة أوضح للدائرة.',
+        },
+      });
+      return;
+    }
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      res.status(502).json({
+        error: {
+          code: 'PARSE_ERROR',
+          message: 'The extracted schematic data was incomplete. Please retry.',
+          messageAr: 'البيانات المستخرجة من الصورة غير مكتملة. يرجى المحاولة مرة أخرى.',
+        },
+      });
+      return;
+    }
+
+    if (parsed.foundCircuit === false) {
+      res.status(422).json({
+        error: {
+          code: 'NO_CIRCUIT_FOUND',
+          message:
+            typeof parsed.summary === 'string' && parsed.summary.trim()
+              ? parsed.summary.trim().slice(0, 320)
+              : 'No electrical circuit schematic was detected in this image.',
+          messageAr:
+            typeof parsed.summary === 'string' && parsed.summary.trim()
+              ? parsed.summary.trim().slice(0, 320)
+              : 'لم يتم اكتشاف مخطط دائرة كهربائية في هذه الصورة.',
+        },
+      });
+      return;
+    }
+
+    const sanitized = sanitizeBlueprint(parsed.circuitBlueprint);
+    if (!sanitized) {
+      res.status(422).json({
+        error: {
+          code: 'NO_SUPPORTED_PARTS',
+          message: 'Could not extract any supported circuit components from this image.',
+          messageAr: 'تعذر استخراج مكونات مدعومة من هذه الصورة. جرّب صورة أوضح أو أضف ملاحظة بالقيم.',
+        },
+      });
+      return;
+    }
+
+    // Respect user's replaceWorkspace preference explicitly
+    sanitized.replaceWorkspace = replaceWorkspace;
+
+    const title =
+      typeof parsed.title === 'string' && parsed.title.trim()
+        ? parsed.title.trim().slice(0, 60)
+        : 'Imported Circuit';
+    const summary =
+      typeof parsed.summary === 'string' && parsed.summary.trim()
+        ? parsed.summary.trim().slice(0, 420)
+        : '';
+    const warnings = Array.isArray(parsed.warnings)
+      ? parsed.warnings
+          .slice(0, 8)
+          .map((w) => String(w ?? '').trim().slice(0, 220))
+          .filter(Boolean)
+      : [];
+
+    res.json({
+      model,
+      title,
+      summary,
+      warnings,
+      circuitBlueprint: sanitized,
+      remainingRequests: rl.remaining,
+    });
+  });
+
   app.use(express.json({ limit: '512kb' }));
 
   app.get('/api/ai/status', (_req, res) => {

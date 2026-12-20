@@ -4,10 +4,11 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  FilePlus2,
   FolderOpen,
   Grid,
   Hand,
-  ImageDown,
+  ImageUp,
   Maximize2,
   MousePointer2,
   Pause,
@@ -28,17 +29,22 @@ import {
 import { CircuitCanvas } from './components/CircuitCanvas';
 import { ComponentLibrary } from './components/ComponentLibrary';
 import { ElectroAiDrawer } from './components/ElectroAiDrawer';
+import { ImportCircuitImageModal } from './components/ImportCircuitImageModal';
 import { OscilloscopePanel } from './components/OscilloscopePanel';
 import { ProjectsModal } from './components/ProjectsModal';
 import { PropertiesPanel } from './components/PropertiesPanel';
+import { SavedProjectsDropdown } from './components/SavedProjectsDropdown';
+import { SaveMenu } from './components/SaveMenu';
 import {
   applyApprovedAction,
+  applyCircuitBlueprint,
   buildCircuitSnapshot,
   createEmptyThread,
   loadAiSettings,
   loadAiThreads,
   saveAiSettings,
   saveAiThreads,
+  type AiCircuitBlueprint,
   type AiMessage,
   type AiMode,
   type AiProposedAction,
@@ -99,6 +105,7 @@ export default function App() {
   const [projectId, setProjectId] = useState<string>(initialProject.id);
   const [projectName, setProjectName] = useState<string>(initialProject.name);
   const [projectsOpen, setProjectsOpen] = useState(false);
+  const [importPngOpen, setImportPngOpen] = useState(false);
 
   // Undo/redo circuit state
   const [history, setHistory] = useState(() =>
@@ -476,19 +483,31 @@ export default function App() {
 
   // Project management handlers
   const handleNewProject = useCallback(() => {
+    const emptyCircuit: CircuitState = { components: [], wires: [] };
+    const existingNames = new Set(
+      savedProjects.map((p) => p.name.trim().toLowerCase())
+    );
+    let idx = 1;
+    while (existingNames.has(`new project ${idx}`)) {
+      idx += 1;
+    }
+    const defaultName = `New Project ${idx}`;
     const newId = `proj_${Date.now().toString(36)}`;
     setProjectId(newId);
-    setProjectName('Untitled Circuit');
-    setHistory(createHistory<CircuitState>({ components: [], wires: [] }));
+    setProjectName(defaultName);
+    setHistory(createHistory<CircuitState>(emptyCircuit));
     setSelectedIds([]);
     setSelectedWireId(null);
     memRef.current = createEmptyMemory();
     simTimeRef.current = 0;
     setSimTime(0);
     setWaveforms([]);
+    setSimMode('dc');
+    setSimulation(runDcOperatingPoint(emptyCircuit));
+    setIsRunning(true);
     setFitNonce((n) => n + 1);
-    notify('Created new blank circuit');
-  }, [notify]);
+    notify(`Created ${defaultName}`);
+  }, [notify, savedProjects]);
 
   const handleSaveProject = useCallback(
     (name: string, saveAsNew: boolean) => {
@@ -904,6 +923,43 @@ export default function App() {
     [markActionStatus]
   );
 
+  const handleInsertImportedBlueprint = useCallback(
+    (title: string, blueprint: AiCircuitBlueprint) => {
+      const res = applyCircuitBlueprint(circuit, blueprint);
+      if (!res.ok) {
+        notify(res.summary);
+        return;
+      }
+      commitCircuit(res.nextCircuit);
+      if (blueprint.replaceWorkspace && title.trim()) {
+        setProjectId(`proj_${Date.now().toString(36)}`);
+        setProjectName(title.trim().slice(0, 48));
+      }
+      memRef.current = createEmptyMemory();
+      simTimeRef.current = 0;
+      setSimTime(0);
+      setWaveforms([]);
+      setSelectedIds([]);
+      setSelectedWireId(null);
+      setSimMode(res.simMode);
+      if (res.simMode === 'transient') {
+        setShowScope(true);
+        const first = stepTransientSimulation(res.nextCircuit, 0, 0.005, createEmptyMemory());
+        memRef.current = first.memory;
+        simTimeRef.current = first.time;
+        setSimTime(first.time);
+        setSimulation(first);
+        setWaveforms(recordWaveformSample([], first));
+      } else {
+        setSimulation(runDcOperatingPoint(res.nextCircuit));
+      }
+      setIsRunning(true);
+      setFitNonce((n) => n + 1);
+      notify(`Imported ${res.addedComponents} parts & ${res.addedWires} wires`);
+    },
+    [circuit, commitCircuit, notify]
+  );
+
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -978,7 +1034,7 @@ export default function App() {
       data-sim-running={isRunning ? 'true' : 'false'}
     >
       {/* Top Navigation Bar (Clean 3-Zone Contract) */}
-      <header className="h-12 shrink-0 flex items-center justify-between gap-4 px-4 bg-[#0c1322] border-b border-[#1c2b47]">
+      <header className="relative z-40 h-12 shrink-0 flex items-center justify-between gap-4 px-4 bg-[#0c1322] border-b border-[#1c2b47]">
         {/* Zone 1: Brand wordmark */}
         <div className="flex items-center gap-3 min-w-0">
           <span className="text-[15px] font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0">
@@ -987,37 +1043,39 @@ export default function App() {
         </div>
 
         {/* Zone 2: Concise single-line navigation links */}
-        <nav className="hidden sm:flex items-center gap-6 text-xs font-medium text-slate-300">
+        <nav className="hidden sm:flex items-center gap-5 text-xs font-medium text-slate-300">
+          <button
+            type="button"
+            onClick={handleNewProject}
+            data-testid="new-project-btn"
+            title="Start a new blank circuit project"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-cyan-400/35 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20 hover:border-cyan-400/60 transition-colors whitespace-nowrap shrink-0"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            New Project
+          </button>
           <button
             type="button"
             onClick={() => setProjectsOpen(true)}
+            data-testid="projects-modal-btn"
             className="hover:text-cyan-300 transition-colors whitespace-nowrap shrink-0"
           >
-            Projects
+            {savedProjects.length > 0 ? `Projects (${savedProjects.length})` : 'Projects'}
           </button>
+          <SaveMenu
+            hasComponents={circuit.components.length > 0}
+            onSaveToProjects={handleQuickSave}
+            onSaveAsPng={() => void handleExportPng()}
+          />
           <button
             type="button"
-            onClick={handleQuickSave}
-            className="hover:text-cyan-300 transition-colors whitespace-nowrap shrink-0"
+            onClick={() => setImportPngOpen(true)}
+            data-testid="import-png-btn"
+            title="Upload a circuit PNG schematic to import it into the simulator"
+            className="flex items-center gap-1 hover:text-cyan-300 transition-colors whitespace-nowrap shrink-0"
           >
-            Save
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleExportPng()}
-            data-testid="export-png-btn"
-            title="Save circuit schematic as high-resolution PNG"
-            className="hover:text-cyan-300 transition-colors whitespace-nowrap shrink-0"
-          >
-            PNG
-          </button>
-          <button
-            type="button"
-            onClick={handleExportJson}
-            title="Export project JSON"
-            className="hover:text-cyan-300 transition-colors whitespace-nowrap shrink-0"
-          >
-            Export
+            <ImageUp className="w-3.5 h-3.5" />
+            Import PNG
           </button>
           <button
             type="button"
@@ -1032,12 +1090,27 @@ export default function App() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => void handleExportPng()}
-            aria-label="Save circuit as PNG"
-            title="Save circuit as PNG"
+            onClick={handleNewProject}
+            aria-label="New project"
+            title="New project"
+            className="sm:hidden p-2 rounded-md border border-cyan-400/35 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20"
+          >
+            <FilePlus2 className="w-4 h-4" />
+          </button>
+          <SaveMenu
+            compact
+            hasComponents={circuit.components.length > 0}
+            onSaveToProjects={handleQuickSave}
+            onSaveAsPng={() => void handleExportPng()}
+          />
+          <button
+            type="button"
+            onClick={() => setImportPngOpen(true)}
+            aria-label="Import circuit PNG"
+            title="Import circuit PNG"
             className="sm:hidden p-2 rounded-md border border-[#1c2b47] text-slate-300 hover:text-cyan-300"
           >
-            <ImageDown className="w-4 h-4" />
+            <ImageUp className="w-4 h-4" />
           </button>
           <button
             type="button"
@@ -1063,7 +1136,7 @@ export default function App() {
       </header>
 
       {/* Secondary Editor Toolbar */}
-      <div className="h-10 shrink-0 flex items-center justify-between gap-2 px-3 bg-[#0a101d] border-b border-[#1c2b47] overflow-x-auto lab-scroll">
+      <div className="relative z-30 h-10 shrink-0 flex items-center justify-between gap-2 px-3 bg-[#0a101d] border-b border-[#1c2b47] overflow-x-auto md:overflow-visible lab-scroll">
         <div className="flex items-center gap-1 shrink-0">
           {/* Mobile panel toggles */}
           <button
@@ -1175,19 +1248,18 @@ export default function App() {
           </button>
         </div>
 
-        {/* Active project title (quiet center label) */}
-        <button
-          type="button"
-          onClick={() => setProjectsOpen(true)}
-          className="hidden xl:flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-100 truncate max-w-[240px]"
-          title="Rename or switch project"
-        >
-          <span className="truncate">{projectName}</span>
-          <span className="text-slate-600">·</span>
-          <span className="font-mono text-[11px] tabular-nums text-slate-500">
-            {circuit.components.length} parts
-          </span>
-        </button>
+        {/* Active project switcher & saved projects dropdown */}
+        <SavedProjectsDropdown
+          currentProjectId={projectId}
+          currentProjectName={projectName}
+          componentCount={circuit.components.length}
+          savedProjects={savedProjects}
+          onNewProject={handleNewProject}
+          onQuickSave={handleQuickSave}
+          onLoadProject={handleLoadProject}
+          onDeleteProject={handleDeleteProject}
+          onOpenFullModal={() => setProjectsOpen(true)}
+        />
 
         <div className="flex items-center gap-1 shrink-0">
           <button
@@ -1497,6 +1569,7 @@ export default function App() {
       {/* Projects & Examples Modal */}
       <ProjectsModal
         open={projectsOpen}
+        currentProjectId={projectId}
         currentName={projectName}
         savedProjects={savedProjects}
         onClose={() => setProjectsOpen(false)}
@@ -1506,6 +1579,14 @@ export default function App() {
         onDeleteProject={handleDeleteProject}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
+      />
+
+      {/* Import Circuit PNG Schematic Modal */}
+      <ImportCircuitImageModal
+        open={importPngOpen}
+        model={aiSettings.model}
+        onClose={() => setImportPngOpen(false)}
+        onInsertBlueprint={handleInsertImportedBlueprint}
       />
 
       {/* ELECTRO AI Floating Launcher & Slide-over Side Drawer */}
