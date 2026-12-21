@@ -5,5 +5,5 @@ coverage/
 .DS_Store
 *.log
 .env*
-.aistudio/
 !.env.example
+.aistudio/

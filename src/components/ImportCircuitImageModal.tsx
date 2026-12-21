@@ -8,6 +8,7 @@ import {
   Sparkles,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import type { AiCircuitBlueprint, AiModelId } from '../engine/ai-bridge';
 
@@ -23,12 +24,14 @@ interface ExtractedResult {
   title: string;
   summary: string;
   warnings: string[];
+  elapsedMs?: number;
   circuitBlueprint: AiCircuitBlueprint;
 }
 
 const ALLOWED_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_RAW_BYTES = 12 * 1024 * 1024;
-const MAX_DIMENSION = 1600;
+const MAX_DIMENSION = 1024;
+const REQUEST_TIMEOUT_MS = 45_000;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -37,8 +40,8 @@ function formatBytes(bytes: number): string {
 }
 
 /**
- * Reads an uploaded image file and keeps crisp PNGs lossless when reasonably sized,
- * downscaling huge photos/screenshots to <=1600px on an offscreen canvas.
+ * Reads an uploaded image and optimizes resolution (<=1024px) & byte size so
+ * vision extraction uploads and tokenizes rapidly while keeping labels crisp.
  */
 async function prepareImagePayload(
   file: File
@@ -52,19 +55,19 @@ async function prepareImagePayload(
 
   const mimeType = ALLOWED_TYPES.has(file.type) ? file.type : 'image/png';
 
-  // Keep sharp schematics untouched when already compact (< 2.5 MB)
-  if (file.size <= 2.5 * 1024 * 1024) {
-    const base64 = rawDataUrl.split(',')[1] ?? '';
-    return { dataUrl: rawDataUrl, base64, mimeType, sizeBytes: file.size };
-  }
-
-  // Otherwise scale down smoothly on an offscreen canvas
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
     el.onload = () => resolve(el);
     el.onerror = () => reject(new Error('Could not decode image.'));
     el.src = rawDataUrl;
   });
+
+  const needsResize = Math.max(img.width, img.height) > MAX_DIMENSION;
+  // Keep already-small crisp PNGs/WebPs completely lossless
+  if (!needsResize && file.size <= 350 * 1024) {
+    const base64 = rawDataUrl.split(',')[1] ?? '';
+    return { dataUrl: rawDataUrl, base64, mimeType, sizeBytes: file.size };
+  }
 
   const scale = Math.min(1, MAX_DIMENSION / Math.max(img.width, img.height));
   const w = Math.max(1, Math.round(img.width * scale));
@@ -74,15 +77,26 @@ async function prepareImagePayload(
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable.');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, 0, 0, w, h);
 
-  const outMime = mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
-  const scaledUrl =
+  // Try PNG first for sharp schematic lines; switch to JPEG if still heavy (>450KB)
+  let outMime = mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+  let scaledUrl =
     outMime === 'image/png'
       ? canvas.toDataURL('image/png')
-      : canvas.toDataURL('image/jpeg', 0.9);
-  const base64 = scaledUrl.split(',')[1] ?? '';
-  const approxBytes = Math.round((base64.length * 3) / 4);
+      : canvas.toDataURL('image/jpeg', 0.86);
+  let base64 = scaledUrl.split(',')[1] ?? '';
+  let approxBytes = Math.round((base64.length * 3) / 4);
+
+  if (outMime === 'image/png' && approxBytes > 450 * 1024) {
+    outMime = 'image/jpeg';
+    scaledUrl = canvas.toDataURL('image/jpeg', 0.86);
+    base64 = scaledUrl.split(',')[1] ?? '';
+    approxBytes = Math.round((base64.length * 3) / 4);
+  }
+
   return { dataUrl: scaledUrl, base64, mimeType: outMime, sizeBytes: approxBytes };
 }
 
@@ -93,6 +107,7 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
   onInsertBlueprint,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const [dragging, setDragging] = useState(false);
   const [fileName, setFileName] = useState('');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -101,11 +116,22 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
   const [sizeBytes, setSizeBytes] = useState(0);
   const [notes, setNotes] = useState('');
   const [replaceWorkspace, setReplaceWorkspace] = useState(true);
+  const [speedMode, setSpeedMode] = useState<'fast' | 'accurate'>('fast');
   const [loading, setLoading] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [error, setError] = useState<{ en: string; ar: string } | null>(null);
   const [result, setResult] = useState<ExtractedResult | null>(null);
 
+  const cancelInFlight = useCallback(() => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setLoading(false);
+  }, []);
+
   const resetState = useCallback(() => {
+    cancelInFlight();
     setDragging(false);
     setFileName('');
     setPreviewUrl(null);
@@ -113,20 +139,38 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
     setMimeType('image/png');
     setSizeBytes(0);
     setNotes('');
-    setLoading(false);
+    setElapsedSec(0);
     setError(null);
     setResult(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, []);
+  }, [cancelInFlight]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!loading) {
+      setElapsedSec(0);
+      return;
+    }
+    const start = Date.now();
+    const id = window.setInterval(() => {
+      setElapsedSec((Date.now() - start) / 1000);
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [loading]);
+
+  useEffect(() => {
+    if (!open) {
+      cancelInFlight();
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !loading) onClose();
+      if (e.key === 'Escape') {
+        if (loading) cancelInFlight();
+        else onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [loading, onClose, open]);
+  }, [cancelInFlight, loading, onClose, open]);
 
   const handleFile = useCallback(async (file: File) => {
     setError(null);
@@ -171,22 +215,34 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
     }
   }, []);
 
-  const handleAnalyze = useCallback(async () => {
+  const handleAnalyze = useCallback(async (overrideMode?: 'fast' | 'accurate') => {
     if (!imageBase64 || loading) return;
+    const modeToUse = overrideMode ?? speedMode;
+    if (overrideMode) setSpeedMode(overrideMode);
     setLoading(true);
     setError(null);
     setResult(null);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
 
     try {
       const res = await fetch('/api/ai/import-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           imageBase64,
           mimeType,
           notes: notes.trim(),
           replaceWorkspace,
           model,
+          speedMode: modeToUse,
         }),
       });
       const data = await res.json().catch(() => null);
@@ -211,20 +267,32 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
         title: String(data.title ?? 'Imported Circuit'),
         summary: String(data.summary ?? ''),
         warnings: Array.isArray(data.warnings) ? data.warnings : [],
+        elapsedMs: typeof data.elapsedMs === 'number' ? data.elapsedMs : undefined,
         circuitBlueprint: {
           ...data.circuitBlueprint,
           replaceWorkspace,
         },
       });
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        if (timedOut) {
+          setError({
+            en: 'Analysis took too long and timed out. Try Fast mode or crop the schematic tightly.',
+            ar: 'استغرق التحليل وقتًا طويلًا. جرّب الوضع السريع أو قص الصورة على الدائرة فقط.',
+          });
+        }
+        return;
+      }
       setError({
         en: 'Could not reach the server to analyze the image.',
         ar: 'تعذر الاتصال بالخادم لتحليل الصورة. تحقق من الاتصال.',
       });
     } finally {
+      window.clearTimeout(timeoutId);
+      if (abortRef.current === controller) abortRef.current = null;
       setLoading(false);
     }
-  }, [imageBase64, loading, mimeType, model, notes, replaceWorkspace]);
+  }, [imageBase64, loading, mimeType, model, notes, replaceWorkspace, speedMode]);
 
   const handleInsert = useCallback(() => {
     if (!result) return;
@@ -384,6 +452,43 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
                 />
               </div>
 
+              {/* Speed vs Accuracy mode */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#1c2b47] bg-[#080d18] px-3 py-2">
+                <span className="text-[11.5px] font-medium text-slate-300">
+                  Extraction Mode · وضع التحليل
+                </span>
+                <div className="flex items-center gap-1 p-0.5 rounded bg-[#0c1322] border border-[#1c2b47]">
+                  <button
+                    type="button"
+                    data-testid="import-mode-fast"
+                    disabled={loading}
+                    onClick={() => setSpeedMode('fast')}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                      speedMode === 'fast'
+                        ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    <Zap className="w-3 h-3" />
+                    Fast · سريع
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="import-mode-accurate"
+                    disabled={loading}
+                    onClick={() => setSpeedMode('accurate')}
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+                      speedMode === 'accurate'
+                        ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                        : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                    }`}
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    Accurate · أدق
+                  </button>
+                </div>
+              </div>
+
               <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
                 <input
                   type="checkbox"
@@ -397,6 +502,18 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
                   <span className="text-slate-500">· استبدال الدائرة الحالية</span>
                 </span>
               </label>
+
+              {loading && (
+                <div className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 flex items-center justify-between gap-2 text-[11.5px] text-cyan-200">
+                  <div className="flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>Reading components &amp; wires... · جاري قراءة الدائرة</span>
+                  </div>
+                  <span className="font-mono text-[11px] tabular-nums text-cyan-300 shrink-0">
+                    {elapsedSec.toFixed(1)}s
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -444,6 +561,7 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
                   {result.circuitBlueprint.components.length} parts ·{' '}
                   {result.circuitBlueprint.wires.length} wires ·{' '}
                   {result.circuitBlueprint.simMode.toUpperCase()}
+                  {result.elapsedMs !== undefined ? ` · ${(result.elapsedMs / 1000).toFixed(1)}s` : ''}
                 </span>
               </div>
 
@@ -525,11 +643,13 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
         <div className="flex items-center justify-between gap-2 px-5 py-3 border-t border-[#1c2b47] bg-[#0a101d]">
           <button
             type="button"
-            disabled={loading}
-            onClick={onClose}
-            className="px-3 py-1.5 rounded-md border border-[#1c2b47] text-xs font-medium text-slate-300 hover:bg-[#142038] disabled:opacity-40"
+            onClick={() => {
+              if (loading) cancelInFlight();
+              else onClose();
+            }}
+            className="px-3 py-1.5 rounded-md border border-[#1c2b47] text-xs font-medium text-slate-300 hover:bg-[#142038]"
           >
-            Cancel
+            {loading ? 'Stop · إيقاف' : 'Cancel'}
           </button>
 
           <div className="flex items-center gap-2">
@@ -537,10 +657,10 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
               <>
                 <button
                   type="button"
-                  onClick={() => setResult(null)}
+                  onClick={() => void handleAnalyze('accurate')}
                   className="px-3 py-1.5 rounded-md border border-[#1c2b47] text-xs font-medium text-slate-300 hover:bg-[#142038]"
                 >
-                  Re-analyze
+                  Re-analyze (Accurate)
                 </button>
                 <button
                   type="button"
@@ -563,11 +683,15 @@ export const ImportCircuitImageModal: React.FC<ImportCircuitImageModalProps> = (
                 {loading ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Analyzing Schematic...
+                    Extracting ({elapsedSec.toFixed(1)}s)...
                   </>
                 ) : (
                   <>
-                    <Sparkles className="w-3.5 h-3.5" />
+                    {speedMode === 'fast' ? (
+                      <Zap className="w-3.5 h-3.5" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
                     Extract Circuit · استخراج الدائرة
                   </>
                 )}

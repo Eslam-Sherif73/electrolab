@@ -49,114 +49,22 @@ function matchesImageMagicBytes(buf: Buffer, mimeType: string): boolean {
   return false;
 }
 
-const IMAGE_IMPORT_SCHEMA = {
-  type: 'object',
-  properties: {
-    foundCircuit: {
-      type: 'boolean',
-      description: 'true if the image contains an electrical/electronic circuit schematic or diagram; false otherwise.',
-    },
-    title: {
-      type: 'string',
-      description: 'Short descriptive circuit title (e.g. "LED Current Limiter", "Voltage Divider").',
-    },
-    summary: {
-      type: 'string',
-      description: 'Concise summary of the reconstructed circuit in the requested language (or Arabic/English matching labels).',
-    },
-    warnings: {
-      type: 'array',
-      description: 'Any assumptions made (e.g. unreadable component values, replaced/unsupported parts, missing ground inferred).',
-      items: { type: 'string' },
-    },
-    circuitBlueprint: {
-      type: 'object',
-      description: 'Complete reconstructed schematic using ONLY valid simulated ELECTRO LAB component types and terminal IDs.',
-      properties: {
-        replaceWorkspace: { type: 'boolean' },
-        simMode: { type: 'string', enum: ['dc', 'transient'] },
-        components: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              ref: { type: 'string', description: 'Short unique local reference like "bat1", "sw1", "r1", "led1", "gnd1".' },
-              type: { type: 'string', description: 'Exact simulated ELECTRO LAB component type.' },
-              label: { type: 'string', description: 'Designator visible in the image (e.g. "BAT1", "R1", "LED1").' },
-              x: { type: 'number', description: 'Canvas world X coordinate (multiple of 20, roughly -280 to 280).' },
-              y: { type: 'number', description: 'Canvas world Y coordinate (multiple of 20, roughly -180 to 180).' },
-              rotation: { type: 'number', description: '0, 90, 180, or 270 degrees.' },
-              props: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    key: { type: 'string' },
-                    value: { type: 'string' },
-                  },
-                  required: ['key', 'value'],
-                },
-              },
-            },
-            required: ['ref', 'type', 'x', 'y'],
-          },
-        },
-        wires: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              fromRef: { type: 'string' },
-              fromTerminal: { type: 'string' },
-              toRef: { type: 'string' },
-              toTerminal: { type: 'string' },
-            },
-            required: ['fromRef', 'fromTerminal', 'toRef', 'toTerminal'],
-          },
-        },
-      },
-      required: ['replaceWorkspace', 'simMode', 'components', 'wires'],
-    },
-  },
-  required: ['foundCircuit', 'title', 'summary', 'warnings'],
-};
-
 function buildImageImportSystemInstruction(): string {
   return [
-    'You are a senior electrical engineer specializing in reading circuit schematics (exported CAD/simulator PNGs, textbook diagrams, or hand-drawn circuits) and converting them into exact, runnable ELECTRO LAB schematics.',
-    '',
-    'INSTRUCTIONS:',
-    '- First inspect whether the image actually contains an electrical/electronic circuit. If NOT, set foundCircuit=false and explain politely in summary.',
-    '- Read every visible component symbol, designator label (BAT1, V1, SW1, R1, C1, LED1, D1, Q1, GND1, etc.), orientation, value (e.g. 9 V, 330 Ω, 10 kΩ, 100 µF, Vf 2.0 V, ON/OFF), and every wire connection.',
-    '- Note for standard unit conversion:',
-    '  * Resistor values: convert kΩ -> Ω * 1000 (e.g. 10kΩ => "10000"), MΩ -> Ω * 1000000.',
-    '  * Capacitor values: capacitance prop is in µF (e.g. 1000 µF => "1000", 100 nF => "0.1").',
-    '  * Inductor values: inductance prop is in mH.',
-    '  * Switch shown closed/ON => closed: "true"; open/OFF => closed: "false".',
-    '  * LED color matching the visual glow/color ("red" | "green" | "blue" | "yellow" | "cyan").',
-    '- If a value is blurry or missing, pick a sensible engineering default and add a clear note in warnings[].',
-    '- NEVER use planned/unsupported types (circuit_breaker, scr, instrumentation_amp, counter_4bit, lcd_16x2, servo_motor). If the diagram contains one, omit it or use the closest simulated equivalent and note it clearly in warnings[].',
-    '- Preserve the relative visual layout from the image on a clean 20px grid (centered around x=0, y=0, spaced >= 140px apart so nothing overlaps):',
-    '  * battery/dc_source/ac_source at rotation=0 has pos at TOP and neg at BOTTOM.',
-    '  * ground at rotation=0 has gnd at TOP (place below source negative rail).',
-    '  * resistor/switch/fuse/inductor/capacitor/diode/led at rotation=0 are horizontal (a/anode LEFT, b/cathode RIGHT); at rotation=90 they are vertical (a/anode TOP, b/cathode BOTTOM).',
-    '- Always include a ground connected to the negative/return rail if a power loop exists; if the image omitted an explicit ground, add one and mention it in warnings[].',
-    '- Set simMode="transient" for RC/RL/AC/pulse_source/clock_gen/timer_555/d_flipflop circuits; otherwise "dc".',
-    '- EXACT TERMINAL IDs (ONLY use these exact IDs in wires):',
-    '  battery(pos,neg) | dc_source(pos,neg) | ac_source(pos,neg) | current_source(pos,neg) | pulse_source(pos,neg) | ground(gnd) | vcc_rail(vcc)',
-    '  resistor(a,b) | potentiometer(a,b,w) | capacitor(a,b) | electrolytic_cap(a,b) | inductor(a,b) | transformer(p1,p2,s1,s2) | photoresistor(a,b)',
-    '  switch(a,b) | push_button(a,b) | spdt_switch(com,a,b) | relay(c1,c2,s1,s2) | fuse(a,b)',
-    '  diode(a,k) | zener_diode(a,k) | schottky_diode(a,k) | led(a,k) | npn(b,c,e) | pnp(b,e,c) | mosfet(g,d,s)',
-    '  opamp(inv,noninv,out) | comparator(noninv,inv,out) | regulator_7805(in,gnd,out) | timer_555(vcc,gnd,out)',
-    '  logic_gate(inA,inB,out) | d_flipflop(d,clk,q,qn) | seven_seg(a,b,c,d,gnd) | logic_probe(in) | clock_gen(out) | arduino(5v,gnd,d13,d2,d3)',
-    '  lamp(a,b) | dc_motor(a,b) | buzzer(a,b) | multimeter(pos,neg) | oscilloscope_probe(in) | logic_analyzer(ch0,ch1,ch2,ch3) | wattmeter(a,b)',
-    '- COMMON PROPERTY KEYS:',
-    '  battery/dc_source/vcc_rail: voltage (V) | ac_source: amplitude (V), frequency (Hz) | current_source: currentMa (mA) | pulse_source: amplitude (V), frequency (Hz), duty (%)',
-    '  resistor: resistance (Ω) | capacitor/electrolytic_cap: capacitance (µF) | inductor: inductance (mH) | potentiometer: resistance (Ω), position (%)',
-    '  switch/push_button: closed ("true"/"false") | spdt_switch: position ("a"/"b") | fuse: ratedCurrentMa (mA) | led: color ("red"|"green"|"blue"|"yellow"|"cyan"), forwardVoltage (V), maxCurrent (mA)',
-    '  lamp/dc_motor/buzzer: resistance (Ω) | multimeter: mode ("V"|"A"|"R"|"W") | logic_gate: gateType ("AND"|"OR"|"NOT"|"NAND"|"NOR"|"XOR") | clock_gen: frequency (Hz)',
-    '- Write summary and warnings in clear Arabic when notes are Arabic (or bilingual/concise English otherwise).',
-    '- Double-check that every wire connects two valid component refs and closes every loop shown in the diagram.',
+    'Read this electrical circuit image and return ONLY raw JSON (no markdown fences) with this exact shape:',
+    '{"foundCircuit":true,"title":"Short Title","summary":"1 concise sentence","warnings":[],"circuitBlueprint":{"replaceWorkspace":true,"simMode":"dc","components":[{"ref":"bat1","type":"battery","label":"BAT1","x":-200,"y":0,"rotation":0,"props":[{"key":"voltage","value":"9"}]}],"wires":[{"fromRef":"bat1","fromTerminal":"pos","toRef":"sw1","toTerminal":"a"}]}}',
+    'If the image is NOT a circuit schematic, return {"foundCircuit":false,"title":"","summary":"brief reason","warnings":[]}.',
+    'Valid types & EXACT terminal IDs:',
+    'battery/dc_source/ac_source/current_source/pulse_source(pos,neg), ground(gnd), vcc_rail(vcc),',
+    'resistor/capacitor/electrolytic_cap/inductor/photoresistor/switch/push_button/fuse/lamp/dc_motor/buzzer/wattmeter(a,b),',
+    'diode/zener_diode/schottky_diode/led(a,k), potentiometer(a,b,w), spdt_switch(com,a,b), relay(c1,c2,s1,s2), transformer(p1,p2,s1,s2),',
+    'npn(b,c,e), pnp(b,e,c), mosfet(g,d,s), opamp(inv,noninv,out), comparator(noninv,inv,out),',
+    'regulator_7805(in,gnd,out), timer_555(vcc,gnd,out), logic_gate(inA,inB,out), d_flipflop(d,clk,q,qn),',
+    'seven_seg(a,b,c,d,gnd), logic_probe/oscilloscope_probe(in), clock_gen(out), arduino(5v,gnd,d13,d2,d3),',
+    'multimeter(pos,neg), logic_analyzer(ch0,ch1,ch2,ch3).',
+    'Keys: voltage(V), amplitude(V), frequency(Hz), currentMa(mA), duty(%), resistance(Ω, convert kΩ*1000), capacitance(µF, convert nF/1000), inductance(mH), closed("true"/"false"), position("a"/"b"), ratedCurrentMa(mA), color("red"|"green"|"blue"|"yellow"|"cyan"), forwardVoltage(V), mode("V"|"A"|"R"|"W"), gateType("AND"|"OR"|"NOT"|"NAND"|"NOR"|"XOR").',
+    'Layout: 20px grid centered around (0,0), spaced >=140px. Sources rot=0 (pos top, neg bottom), ground rot=0 (gnd top below neg rail), 2-pin parts rot=0 horizontal (a left, b right) or rot=90 vertical (a top, b bottom).',
+    'Always close loops and attach ground to negative rail (add a note in warnings if ground was inferred). simMode="transient" for RC/RL/AC/pulse/clock/555/flip-flop, else "dc". Never use planned types (circuit_breaker, scr, instrumentation_amp, counter_4bit, lcd_16x2, servo_motor).',
   ].join('\n');
 }
 
@@ -764,7 +672,16 @@ async function createServer() {
     const rawData = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
     const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 600) : '';
     const replaceWorkspace = body.replaceWorkspace !== false;
-    const model = ALLOWED_MODELS.has(String(body.model)) ? String(body.model) : 'gemini-helium';
+    const speedMode = body.speedMode === 'accurate' ? 'accurate' : 'fast';
+    const requestedModel = ALLOWED_MODELS.has(String(body.model)) ? String(body.model) : 'gemini-helium';
+    const model =
+      speedMode === 'fast'
+        ? 'gemini-3.5-flash-lite'
+        : requestedModel === 'gemini-4-hydrogen'
+          ? 'gemini-4-hydrogen'
+          : 'gemini-helium';
+    const thinkingLevel: 'minimal' | 'low' =
+      speedMode === 'fast' ? 'minimal' : 'low';
 
     if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
       res.status(400).json({
@@ -823,6 +740,7 @@ async function createServer() {
     let interaction: { output_text?: string } | null = null;
     let lastError: unknown = null;
 
+    const startedAt = Date.now();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         interaction = (await ai.interactions.create({
@@ -840,13 +758,12 @@ async function createServer() {
           ] as never,
           system_instruction: buildImageImportSystemInstruction(),
           generation_config: {
-            thinking_level: model === 'gemini-3.5-flash-lite' ? 'minimal' : 'medium',
+            thinking_level: thinkingLevel,
           },
           response_format: {
             type: 'text',
             mime_type: 'application/json',
-            schema: IMAGE_IMPORT_SCHEMA as never,
-          },
+          } as never,
           store: false,
         })) as { output_text?: string };
         lastError = null;
@@ -854,12 +771,13 @@ async function createServer() {
       } catch (err) {
         lastError = err;
         if (attempt === 0 && isRetryableError(err)) {
-          await new Promise((r) => setTimeout(r, 800));
+          await new Promise((r) => setTimeout(r, 600));
           continue;
         }
         break;
       }
     }
+    const elapsedMs = Date.now() - startedAt;
 
     if (lastError || !interaction) {
       const mapped = mapGeminiError(lastError);
@@ -881,7 +799,11 @@ async function createServer() {
 
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(rawText);
+      const cleanedJson = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      parsed = JSON.parse(cleanedJson);
     } catch {
       res.status(502).json({
         error: {
@@ -946,6 +868,7 @@ async function createServer() {
       summary,
       warnings,
       circuitBlueprint: sanitized,
+      elapsedMs,
       remainingRequests: rl.remaining,
     });
   });
