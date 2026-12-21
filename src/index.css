@@ -82,8 +82,58 @@ body,
   }
 }
 
+@keyframes electroMotorSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes electroMotorSpinReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes electroBuzzerWave {
+  0% {
+    opacity: 0.95;
+    transform: translateY(0px) scale(0.92);
+  }
+  70% {
+    opacity: 0.45;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-6px) scale(1.16);
+  }
+}
+
+@keyframes electroBuzzerVibe {
+  0%, 100% {
+    transform: translate(0px, 0px);
+  }
+  25% {
+    transform: translate(-0.7px, 0.4px);
+  }
+  50% {
+    transform: translate(0.7px, -0.4px);
+  }
+  75% {
+    transform: translate(-0.5px, -0.5px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .current-flow-anim {
+  .current-flow-anim,
+  .motor-fan-anim,
+  .buzzer-wave-anim,
+  .buzzer-vibe-anim {
     animation: none !important;
   }
 }

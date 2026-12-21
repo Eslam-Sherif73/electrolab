@@ -644,10 +644,11 @@ export const CircuitCanvas: React.FC<CircuitCanvasProps> = ({
                 comp.type === 'd_flipflop' ||
                 comp.type === 'timer_555' ||
                 comp.type === 'lcd_16x2' ||
-                comp.type === 'servo_motor'
+                comp.type === 'servo_motor' ||
+                (comp.type === 'buzzer' && !isVerticalTwoPin)
               ) {
                 labelOffsetX = 0;
-                labelOffsetY = -48;
+                labelOffsetY = comp.type === 'buzzer' ? -52 : -48;
                 textAnchor = 'middle';
               } else if (comp.type === 'multimeter' || comp.type === 'wattmeter') {
                 labelOffsetX = isVerticalTwoPin ? 44 : 0;

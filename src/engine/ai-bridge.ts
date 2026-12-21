@@ -15,7 +15,7 @@ export type AiMode = 'tutor' | 'designer' | 'analyzer' | 'troubleshooter';
 
 export type AiModelId = 'gemini-helium' | 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite';
 
-export type AiThinkingLevel = 'low' | 'medium' | 'high';
+export type AiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
 export interface AiFinding {
   severity: 'error' | 'warning' | 'info' | 'tip';
@@ -654,7 +654,9 @@ export function loadAiSettings(): AiSettings {
         ? parsed.model
         : 'gemini-helium';
     const thinkingLevel: AiThinkingLevel =
-      parsed?.thinkingLevel === 'low' || parsed?.thinkingLevel === 'high'
+      parsed?.thinkingLevel === 'minimal' ||
+      parsed?.thinkingLevel === 'low' ||
+      parsed?.thinkingLevel === 'high'
         ? parsed.thinkingLevel
         : 'medium';
     return { model, thinkingLevel };

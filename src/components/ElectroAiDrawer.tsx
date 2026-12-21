@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Bot,
+  Brain,
   Check,
   CheckCircle2,
   Cpu,
@@ -15,9 +16,11 @@ import {
   Send,
   Settings,
   Sparkles,
+  Square,
   Trash2,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   AI_MODELS,
@@ -52,6 +55,7 @@ interface ElectroAiDrawerProps {
   onApplyAction: (messageId: string, action: AiProposedAction) => void;
   onDismissAction: (messageId: string, actionId: string) => void;
   onRetryLast: () => void;
+  onStop: () => void;
 }
 
 const STARTER_PROMPTS: Record<AiMode, Array<{ label: string; prompt: string }>> = {
@@ -99,11 +103,29 @@ export const ElectroAiDrawer: React.FC<ElectroAiDrawerProps> = ({
   onApplyAction,
   onDismissAction,
   onRetryLast,
+  onStop,
 }) => {
   const [draft, setDraft] = useState('');
   const [subView, setSubView] = useState<'chat' | 'history' | 'settings'>('chat');
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const prevThinkingRef = useRef<Exclude<AiThinkingLevel, 'minimal'>>('medium');
+  const thinkingOff = settings.thinkingLevel === 'minimal';
+
+  const toggleThinking = () => {
+    if (thinkingOff) {
+      onChangeSettings({
+        ...settings,
+        thinkingLevel: prevThinkingRef.current,
+      });
+    } else {
+      prevThinkingRef.current = settings.thinkingLevel as Exclude<AiThinkingLevel, 'minimal'>;
+      onChangeSettings({
+        ...settings,
+        thinkingLevel: 'minimal',
+      });
+    }
+  };
 
   useEffect(() => {
     if (open && subView === 'chat') {
@@ -398,10 +420,18 @@ export const ElectroAiDrawer: React.FC<ElectroAiDrawerProps> = ({
                   }
                   className="w-full rounded-md border border-[#1c2b47] bg-[#080d18] px-2.5 py-2 text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
                 >
+                  <option value="minimal">Off / Minimal (بدون تفكير — أسرع رد)</option>
                   <option value="low">Low — fastest responses</option>
                   <option value="medium">Medium — balanced (recommended)</option>
                   <option value="high">High — deep circuit math</option>
                 </select>
+                <p className="text-[10.5px] text-slate-400 leading-snug" dir="auto">
+                  {settings.model === 'gemini-3.5-flash-lite'
+                    ? 'إيقاف التفكير يعطّله تماماً في Flash Lite للحصول على أسرع رد.'
+                    : settings.model === 'gemini-4-hydrogen'
+                      ? 'نموذج Hydrogen لا يدعم الإيقاف الكامل؛ عند اختيار إيقاف التفكير سيستخدم أقل مستوى (Low).'
+                      : 'إيقاف التفكير يقلّل التفكير للحد الأدنى (Minimal) في Gemini Helium لتسريع الرد.'}
+                </p>
               </div>
 
               <div className="rounded-md border border-[#1c2b47] bg-[#080d18] p-2.5 text-[11px] text-slate-400 space-y-1 leading-relaxed">
@@ -639,9 +669,23 @@ export const ElectroAiDrawer: React.FC<ElectroAiDrawerProps> = ({
               )}
 
               {isLoading && (
-                <div className="mr-6 flex items-center gap-2 rounded-lg border border-cyan-500/25 bg-[#081224] px-3 py-2.5 text-xs text-cyan-200">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />
-                  <span>Thinking & checking circuit data…</span>
+                <div className="mr-4 flex items-center justify-between gap-2 rounded-lg border border-cyan-500/25 bg-[#081224] px-3 py-2 text-xs text-cyan-200">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300 shrink-0" />
+                    <span className="truncate">
+                      {thinkingOff ? 'Generating fast reply…' : 'Thinking & checking circuit data…'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    dir="ltr"
+                    onClick={onStop}
+                    data-testid="ai-stop-btn"
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded border border-rose-400/45 bg-rose-500/15 text-[10.5px] font-semibold text-rose-200 hover:bg-rose-500/25 transition-colors shrink-0 whitespace-nowrap"
+                  >
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                    <span>Stop · إيقاف</span>
+                  </button>
                 </div>
               )}
               <div ref={endRef} />
@@ -663,19 +707,65 @@ export const ElectroAiDrawer: React.FC<ElectroAiDrawerProps> = ({
                 disabled={isLoading}
                 className="flex-1 resize-none rounded-md border border-[#1c2b47] bg-[#080d18] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none disabled:opacity-60 lab-scroll"
               />
+              {isLoading ? (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  aria-label="Stop generating"
+                  title="Stop · إيقاف"
+                  data-testid="ai-composer-stop-btn"
+                  className="h-[52px] px-3 rounded-md bg-rose-500/20 border border-rose-400/60 text-rose-200 hover:bg-rose-500/30 transition-colors flex items-center justify-center shrink-0"
+                >
+                  <Square className="w-4 h-4 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={submit}
+                  disabled={!draft.trim()}
+                  aria-label="Send message"
+                  className="h-[52px] px-3 rounded-md bg-cyan-500 text-[#04101f] hover:bg-cyan-400 disabled:opacity-40 disabled:hover:bg-cyan-500 transition-colors flex items-center justify-center shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px]">
               <button
                 type="button"
-                onClick={submit}
-                disabled={isLoading || !draft.trim()}
-                aria-label="Send message"
-                className="h-[52px] px-3 rounded-md bg-cyan-500 text-[#04101f] hover:bg-cyan-400 disabled:opacity-40 disabled:hover:bg-cyan-500 transition-colors flex items-center justify-center shrink-0"
+                dir="ltr"
+                onClick={toggleThinking}
+                aria-pressed={thinkingOff}
+                data-testid="toggle-thinking-btn"
+                title={
+                  thinkingOff
+                    ? 'Thinking is off / minimal for faster replies. Click to turn thinking back on.'
+                    : 'Click to turn off AI thinking for faster replies.'
+                }
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border font-medium transition-colors whitespace-nowrap ${
+                  thinkingOff
+                    ? 'border-amber-400/55 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    : 'border-[#1c2b47] bg-[#080d18] text-slate-300 hover:border-cyan-400/40 hover:text-cyan-200'
+                }`}
               >
-                <Send className="w-4 h-4" />
+                {thinkingOff ? (
+                  <>
+                    <Zap className="w-3 h-3 shrink-0" />
+                    <span>بدون تفكير</span>
+                    <span className="text-amber-300/70">·</span>
+                    <span>
+                      {settings.model === 'gemini-4-hydrogen' ? 'Low' : 'Off'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Brain className="w-3 h-3 shrink-0 text-cyan-300" />
+                    <span>التفكير:</span>
+                    <span className="capitalize">{settings.thinkingLevel}</span>
+                  </>
+                )}
               </button>
-            </div>
-            <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500">
-              <span>Enter to send · Shift+Enter newline</span>
-              <span>AI suggestions require approval</span>
+              <span className="text-slate-500 truncate">Enter to send · AI needs approval</span>
             </div>
           </div>
         </aside>

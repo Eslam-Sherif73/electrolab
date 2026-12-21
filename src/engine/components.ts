@@ -1093,10 +1093,11 @@ export const COMPONENT_DEFINITIONS: Record<ComponentType, ComponentDefinition> =
       { id: 'a', label: '+', role: 'Positive terminal', dx: -40, dy: 0, dir: 'left' },
       { id: 'b', label: '−', role: 'Negative terminal', dx: 40, dy: 0, dir: 'right' },
     ],
-    defaultProps: { resistance: 250, minCurrentMa: 2 },
+    defaultProps: { resistance: 250, minCurrentMa: 2, frequency: 2400 },
     properties: [
       { key: 'resistance', label: 'Resistance', type: 'number', unit: 'Ω', min: 20, max: 2000, step: 10 },
       { key: 'minCurrentMa', label: 'Threshold Current', type: 'number', unit: 'mA', min: 0.5, max: 50, step: 0.5 },
+      { key: 'frequency', label: 'Tone Frequency', type: 'number', unit: 'Hz', min: 400, max: 5000, step: 50 },
     ],
   },
   servo_motor: {

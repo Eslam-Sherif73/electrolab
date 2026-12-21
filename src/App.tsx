@@ -22,6 +22,8 @@ import {
   StepForward,
   Trash2,
   Undo2,
+  Volume2,
+  VolumeX,
   Wrench,
   ZoomIn,
   ZoomOut,
@@ -51,6 +53,7 @@ import {
   type AiSettings,
   type AiThread,
 } from './engine/ai-bridge';
+import { buzzerAudio, loadSoundEnabled, saveSoundEnabled } from './engine/buzzer-audio';
 import { createEmptyMemory } from './engine/circuit-engine';
 import {
   createComponentInstance,
@@ -158,6 +161,8 @@ export default function App() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiRemaining, setAiRemaining] = useState<number | null>(null);
   const [aiServerConfigured, setAiServerConfigured] = useState<boolean | null>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadSoundEnabled());
 
   const activeThread = useMemo(
     () => aiThreads.find((t) => t.id === activeThreadId) ?? aiThreads[0],
@@ -255,6 +260,58 @@ export default function App() {
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
   }, [isRunning, simMode, simSpeed, circuit]);
+
+  // Persist sound preference
+  useEffect(() => {
+    saveSoundEnabled(soundEnabled);
+  }, [soundEnabled]);
+
+  // Unlock Web Audio on first user interaction so buzzer audio plays immediately when energized
+  useEffect(() => {
+    const unlockAudio = () => {
+      buzzerAudio.unlock();
+    };
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+      buzzerAudio.dispose();
+    };
+  }, []);
+
+  // Compute live piezo buzzer audio state from the real simulation engine
+  const buzzerDrive = useMemo(() => {
+    let bestActive = false;
+    let bestFreq = 2400;
+    let bestIntensity = 0;
+
+    if (isRunning) {
+      for (const comp of circuit.components) {
+        if (comp.type !== 'buzzer') continue;
+        const compRes = simulation.components[comp.id];
+        if (!compRes?.buzzerActive) continue;
+        const thA = Math.max(0.5e-3, (Number(comp.props.minCurrentMa) || 2) * 1e-3);
+        const currentA = Math.abs(compRes.current ?? 0);
+        const ratio = Math.min(1, currentA / (thA * 10));
+        const intensity = Math.max(0.28, ratio);
+        if (!bestActive || intensity > bestIntensity) {
+          bestActive = true;
+          bestIntensity = intensity;
+          bestFreq = Number(comp.props.frequency) || 2400;
+        }
+      }
+    }
+    return { active: bestActive, frequencyHz: bestFreq, intensity: bestIntensity };
+  }, [circuit.components, isRunning, simulation.components]);
+
+  useEffect(() => {
+    if (soundEnabled && buzzerDrive.active) {
+      buzzerAudio.update(buzzerDrive);
+    } else {
+      buzzerAudio.silence();
+    }
+  }, [soundEnabled, buzzerDrive]);
 
   // Commit helper for undo/redo
   const commitCircuit = useCallback((next: CircuitState) => {
@@ -703,6 +760,9 @@ export default function App() {
       );
       setAiLoading(true);
 
+      const controller = new AbortController();
+      aiAbortRef.current = controller;
+
       try {
         const circuitContext = buildCircuitSnapshot(projectName, circuit, simulation);
         const payloadMessages = baseHistory
@@ -712,6 +772,7 @@ export default function App() {
         const res = await fetch('/api/ai/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             mode,
             model: aiSettings.model,
@@ -776,17 +837,28 @@ export default function App() {
               : t
           )
         );
-      } catch {
-        const netMsg: AiMessage = {
-          id: `msg_${Date.now().toString(36)}_net`,
-          role: 'assistant',
-          text:
-            'Could not reach the ELECTRO AI server endpoint. Check your connection and try again.\n\nتعذر الاتصال بخادم ELECTRO AI. تحقق من الاتصال وحاول مجدداً.',
-          createdAt: new Date().toISOString(),
-          mode,
-          isError: true,
-          errorCode: 'NETWORK_ERROR',
-        };
+      } catch (err) {
+        const isAbort = err instanceof DOMException && err.name === 'AbortError';
+        const netMsg: AiMessage = isAbort
+          ? {
+              id: `msg_${Date.now().toString(36)}_stop`,
+              role: 'assistant',
+              text: 'Stopped by user.\n\nتم إيقاف تفكير المساعد.',
+              createdAt: new Date().toISOString(),
+              mode,
+              isError: true,
+              errorCode: 'CANCELLED',
+            }
+          : {
+              id: `msg_${Date.now().toString(36)}_net`,
+              role: 'assistant',
+              text:
+                'Could not reach the ELECTRO AI server endpoint. Check your connection and try again.\n\nتعذر الاتصال بخادم ELECTRO AI. تحقق من الاتصال وحاول مجدداً.',
+              createdAt: new Date().toISOString(),
+              mode,
+              isError: true,
+              errorCode: 'NETWORK_ERROR',
+            };
         setAiThreads((prev) =>
           prev.map((t) =>
             t.id === targetId
@@ -795,11 +867,20 @@ export default function App() {
           )
         );
       } finally {
-        setAiLoading(false);
+        if (aiAbortRef.current === controller) {
+          aiAbortRef.current = null;
+          setAiLoading(false);
+        }
       }
     },
     [activeThread, aiLoading, aiSettings.model, aiSettings.thinkingLevel, circuit, projectName, simulation]
   );
+
+  const stopElectroAi = useCallback(() => {
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+    }
+  }, []);
 
   const handleAnalyzeCircuit = useCallback(() => {
     void sendToElectroAi(
@@ -1555,6 +1636,26 @@ export default function App() {
             <Activity className="w-3 h-3" />
             Scope / Logic
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              buzzerAudio.unlock();
+              setSoundEnabled((v) => !v);
+            }}
+            aria-pressed={soundEnabled}
+            data-testid="sound-toggle-btn"
+            title={soundEnabled ? 'Mute buzzer sound · كتم صوت البازر' : 'Enable buzzer sound · تشغيل صوت البازر'}
+            className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap ${
+              !soundEnabled
+                ? 'bg-[#080d18] border-[#1c2b47] text-slate-500 hover:text-slate-300'
+                : buzzerDrive.active
+                  ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+                  : 'bg-[#080d18] border-[#1c2b47] text-slate-300 hover:text-slate-100'
+            }`}
+          >
+            {soundEnabled ? <Volume2 className="w-3 h-3" /> : <VolumeX className="w-3 h-3" />}
+            <span>{soundEnabled ? (buzzerDrive.active ? 'Sounding' : 'Sound') : 'Muted'}</span>
+          </button>
         </div>
 
         {/* Simulation status with explicit text & glyph */}
@@ -1618,6 +1719,7 @@ export default function App() {
         onApplyAction={handleApplyAiAction}
         onDismissAction={handleDismissAiAction}
         onRetryLast={handleRetryLastAi}
+        onStop={stopElectroAi}
       />
     </div>
   );

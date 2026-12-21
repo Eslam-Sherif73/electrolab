@@ -664,14 +664,105 @@ export const ComponentSymbol: React.FC<SymbolProps> = ({
     case 'dc_motor': {
       const rpm = isSimulating ? (result?.motorRpm ?? 0) : 0;
       const active = rpm > 10;
+      const reverse = (result?.voltageDrop ?? 0) < -0.05;
+      // Scale angular period smoothly with real RPM (faster voltage -> faster spin)
+      const spinDuration = active
+        ? Math.max(0.14, Math.min(1.6, 180 / Math.max(rpm, 60)))
+        : 0;
+      const blurOpacity = active ? Math.min(0.42, 0.12 + rpm / 4500) : 0;
+      const bladeFill = active ? '#34d399' : '#64748b';
+      const bladeStroke = active ? '#a7f3d0' : '#94a3b8';
+
       return (
         <g>
-          <line x1={-40} y1={0} x2={-20} y2={0} stroke={stroke} strokeWidth={2} />
-          <line x1={20} y1={0} x2={40} y2={0} stroke={stroke} strokeWidth={2} />
-          <circle cx={0} cy={0} r={20} fill={fill} stroke={active ? '#34d399' : stroke} strokeWidth={2} />
-          <text x={0} y={5} textAnchor="middle" fontSize={14} fontWeight={700} fill={active ? '#34d399' : '#cbd5e1'} className="font-mono">M</text>
+          {/* Leads */}
+          <line x1={-40} y1={0} x2={-21} y2={0} stroke={stroke} strokeWidth={2} />
+          <line x1={21} y1={0} x2={40} y2={0} stroke={stroke} strokeWidth={2} />
+          {/* Subtle polarity ticks */}
+          <text x={-28} y={-5} textAnchor="middle" fontSize={7.5} fontWeight={700} fill="#94a3b8" className="font-mono">+</text>
+          <text x={28} y={-5} textAnchor="middle" fontSize={7.5} fontWeight={700} fill="#94a3b8" className="font-mono">−</text>
+          {/* Motor outer casing */}
+          <circle
+            cx={0}
+            cy={0}
+            r={21}
+            fill="#0b1322"
+            stroke={active ? '#34d399' : stroke}
+            strokeWidth={2}
+          />
+          {/* Inner stator / vent groove */}
+          <circle
+            cx={0}
+            cy={0}
+            r={17.5}
+            fill="none"
+            stroke={active ? 'rgba(52,211,153,0.35)' : '#243452'}
+            strokeWidth={1.2}
+            strokeDasharray="3 3"
+          />
+          {/* Faint motion-blur halo while spinning */}
+          {active && (
+            <circle
+              cx={0}
+              cy={0}
+              r={15.5}
+              fill={`rgba(52,211,153,${blurOpacity * 0.35})`}
+              stroke={`rgba(110,231,183,${blurOpacity})`}
+              strokeWidth={3.5}
+            />
+          )}
+          {/* Subtle motor letter underneath the fan */}
+          <text
+            x={0}
+            y={14}
+            textAnchor="middle"
+            fontSize={7.5}
+            fontWeight={700}
+            fill={active ? 'rgba(110,231,183,0.55)' : 'rgba(148,163,184,0.45)'}
+            className="font-mono"
+          >
+            M
+          </text>
+          {/* Mounted 3-blade fan rotor spinning on shaft */}
+          <g
+            className={active ? 'motor-fan-anim' : undefined}
+            style={
+              active
+                ? {
+                    transformOrigin: '0px 0px',
+                    animation: `${reverse ? 'electroMotorSpinReverse' : 'electroMotorSpin'} ${spinDuration.toFixed(3)}s linear infinite`,
+                  }
+                : undefined
+            }
+          >
+            {[0, 120, 240].map((angle) => (
+              <g key={angle} transform={`rotate(${angle})`}>
+                <path
+                  d="M 0 -2 C 5 -6, 6 -15, 0 -17.5 C -4.5 -15.5, -4 -7, 0 -2 Z"
+                  fill={bladeFill}
+                  fillOpacity={active ? 0.92 : 0.72}
+                  stroke={bladeStroke}
+                  strokeWidth={0.85}
+                />
+                {/* Leading edge highlight */}
+                <path
+                  d="M 0.8 -4.5 C 3 -8, 3.2 -13, 0.4 -15.5"
+                  fill="none"
+                  stroke={active ? '#ecfdf5' : '#cbd5e1'}
+                  strokeWidth={0.7}
+                  opacity={active ? 0.7 : 0.4}
+                  strokeLinecap="round"
+                />
+              </g>
+            ))}
+          </g>
+          {/* Center shaft hub & brass retaining nut */}
+          <circle cx={0} cy={0} r={4.4} fill="#1e293b" stroke={active ? '#a7f3d0' : '#94a3b8'} strokeWidth={1.1} />
+          <circle cx={0} cy={0} r={1.8} fill={active ? '#fbbf24' : '#cbd5e1'} />
+          {/* Live RPM & spin direction readout */}
           {active && (
             <text x={0} y={32} textAnchor="middle" fontSize={8.5} fill="#34d399" className="font-mono tabular-nums">
+              {reverse ? '↺ ' : '↻ '}
               {rpm} RPM
             </text>
           )}
@@ -685,12 +776,57 @@ export const ComponentSymbol: React.FC<SymbolProps> = ({
         <g>
           <line x1={-40} y1={0} x2={-16} y2={0} stroke={stroke} strokeWidth={2} />
           <line x1={16} y1={0} x2={40} y2={0} stroke={stroke} strokeWidth={2} />
-          <path d="M -16 14 L -16 -14 L 16 -14 L 16 14 Z" fill={fill} stroke={on ? '#fbbf24' : stroke} strokeWidth={2} />
-          <circle cx={0} cy={0} r={6} fill={on ? '#fbbf24' : '#334155'} />
+          <g
+            className={on ? 'buzzer-vibe-anim' : undefined}
+            style={
+              on
+                ? { animation: 'electroBuzzerVibe 0.08s linear infinite' }
+                : undefined
+            }
+          >
+            {/* Piezo housing */}
+            <rect
+              x={-16}
+              y={-15}
+              width={32}
+              height={30}
+              rx={5}
+              fill={on ? '#1c1808' : fill}
+              stroke={on ? '#fbbf24' : stroke}
+              strokeWidth={2}
+            />
+            {/* Brass piezo disc dome */}
+            <circle
+              cx={0}
+              cy={0}
+              r={10.5}
+              fill={on ? 'rgba(251,191,36,0.22)' : '#1a263d'}
+              stroke={on ? '#fbbf24' : '#475569'}
+              strokeWidth={1.2}
+            />
+            {/* Acoustic aperture */}
+            <circle cx={0} cy={0} r={4.5} fill={on ? '#fbbf24' : '#334155'} />
+            <circle cx={0} cy={0} r={1.8} fill={on ? '#fef3c7' : '#0f172a'} />
+          </g>
+          {/* Animated radiating sound waves */}
           {on && (
             <g stroke="#fbbf24" strokeWidth={1.6} fill="none" strokeLinecap="round">
-              <path d="M -12 -20 Q 0 -28 12 -20" />
-              <path d="M -18 -24 Q 0 -35 18 -24" opacity={0.65} />
+              <path
+                d="M -11 -20 Q 0 -27 11 -20"
+                className="buzzer-wave-anim"
+                style={{
+                  transformOrigin: '0px -20px',
+                  animation: 'electroBuzzerWave 0.65s ease-out infinite',
+                }}
+              />
+              <path
+                d="M -16 -24 Q 0 -34 16 -24"
+                className="buzzer-wave-anim"
+                style={{
+                  transformOrigin: '0px -24px',
+                  animation: 'electroBuzzerWave 0.65s ease-out 0.22s infinite',
+                }}
+              />
             </g>
           )}
         </g>
